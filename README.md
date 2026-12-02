@@ -25,7 +25,9 @@
 |---|---|
 | ![AI 分析](docs/images/chat.png) | ![报告管理](docs/images/reports.png) |
 
-![知识库](docs/images/kb.png)
+| 知识库 |
+|---|
+| ![知识库](docs/images/kb.png) |
 
 ## 架构
 
