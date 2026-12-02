@@ -29,6 +29,51 @@ _TASKS: dict[str, dict] = {}
 _TASK_LOCK = threading.Lock()
 _LAST_TASK_ID = {"id": ""}
 _RUNNING: dict[str, asyncio.Task] = {}
+_SEGMENT_LOCK = threading.Lock()
+_SEGMENT_ID = {"id": 0}
+_SEGMENT_TURNS: list[dict] = []
+
+_REPORT_MARKERS = (
+    "报告", "简报", "提纲", "深度研究", "行业对比",
+    "财务分析", "业绩点评", "公告解读",
+)
+_SOFT_REPORT_MARKERS = ("公告", "舆情")
+_REPORT_VERBS = ("梳理", "生成", "输出", "写", "一份", "分析")
+
+
+def _is_report_request(message: str) -> bool:
+    """判断一句话是否在开启一份新报告，而不是对上一份报告的追问。"""
+    text = (message or "").strip()
+    if any(marker in text for marker in _REPORT_MARKERS):
+        return True
+    return any(marker in text for marker in _SOFT_REPORT_MARKERS) and any(
+        verb in text for verb in _REPORT_VERBS
+    )
+
+
+def _begin_segment(message: str) -> int:
+    """报告请求开启新段；普通追问沿用当前段的编号。"""
+    with _SEGMENT_LOCK:
+        if _is_report_request(message):
+            _SEGMENT_ID["id"] += 1
+            _SEGMENT_TURNS.clear()
+        return _SEGMENT_ID["id"]
+
+
+def _append_segment_turn(segment_id: int, message: str, final: str) -> None:
+    """只把当前报告段的回答写进段；旧任务完成后不会污染新段。"""
+    with _SEGMENT_LOCK:
+        if segment_id != _SEGMENT_ID["id"]:
+            return
+        _SEGMENT_TURNS.extend([
+            {"role": "user", "content": message},
+            {"role": "assistant", "content": final},
+        ])
+
+
+def _segment_snapshot() -> list[dict]:
+    with _SEGMENT_LOCK:
+        return [dict(t) for t in _SEGMENT_TURNS]
 
 
 class _BackgroundLoop:
@@ -92,13 +137,14 @@ def _status_html(status: str, elapsed: int, tools: list[dict]) -> str:
     return "".join(parts)
 
 
-def _new_task(task_id: str, message: str) -> None:
+def _new_task(task_id: str, message: str, segment_id: int) -> None:
     now = time.time()
     with _TASK_LOCK:
         _TASKS[task_id] = {
             "task_id": task_id,
             "message": message,
             "session": _SESSION["id"],
+            "segment_id": segment_id,
             "status": "running",
             "status_text": "正在理解问题…",
             "tools": [],
@@ -187,8 +233,9 @@ def _history_messages(task: dict | None = None, include_task: bool = False) -> l
 
 def start_analysis(message: str) -> str:
     """把一轮分析放到后台任务里，页面断开也不影响继续执行。"""
+    segment_id = _begin_segment(message)
     task_id = uuid.uuid4().hex[:8]
-    _new_task(task_id, message)
+    _new_task(task_id, message, segment_id)
 
     async def _run() -> None:
         try:
@@ -211,6 +258,7 @@ def start_analysis(message: str) -> str:
                     _update_task(task_id, status="done", final=final, status_text="")
                     task = _task_snapshot(task_id)
                     if final and task and task.get("session") == _SESSION["id"]:
+                        _append_segment_turn(segment_id, message, final)
                         _TURNS.extend([
                             {"role": "user", "content": message},
                             {"role": "assistant", "content": final},
@@ -319,30 +367,30 @@ def resume_last_task():
 
 
 def new_analysis():
-    """开始新一轮分析：清空当前对话与历史。"""
+    """开始新一轮分析：清空当前对话、报告段与历史。"""
     _TURNS.clear()
     _LAST_TASK_ID["id"] = ""
+    with _SEGMENT_LOCK:
+        _SEGMENT_ID["id"] += 1
+        _SEGMENT_TURNS.clear()
     _SESSION["id"] = datetime.now().strftime("%Y%m%d_%H%M%S")
     return [], ""
 
 
 def save_report(history: list):
-    """只保存当前这一轮问答，避免同一对话里的多份报告被合并。"""
-    task_id = _LAST_TASK_ID.get("id") or ""
-    task = _task_snapshot(task_id)
-    if not task or task.get("status") == "running":
-        yield "当前这轮还没有完成，等回答结束后再保存。"
+    """整理当前报告段：从最近一次报告请求到当前回答，多轮去重且不合并上一份报告。"""
+    last = _task_snapshot(_LAST_TASK_ID.get("id") or "")
+    if last and last.get("status") == "running":
+        yield "当前回答还在生成，等结束后再保存。"
         return
-    if not task.get("final"):
-        yield "当前这轮没有可保存的完整回答。"
+    turns = _segment_snapshot()
+    if not turns or turns[-1].get("role") != "assistant" or not turns[-1].get("content"):
+        yield "当前报告段还没有完整回答，等回答结束后再保存。"
         return
-    yield "正在整理当前这一轮回答并生成报告，请稍候…"
+    rounds = len(turns) // 2
+    yield f"正在整理当前报告段（{rounds} 轮问答），会自动去重并统一前后口径…"
     settings = load_settings()
-    question = task["message"]
-    turns = [
-        {"role": "user", "content": question},
-        {"role": "assistant", "content": task["final"]},
-    ]
+    question = next((t["content"] for t in turns if t["role"] == "user"), "")
     code, name = resolve_company(settings, question)
     try:
         content = build_chat_report(settings, code, name, turns)
@@ -355,7 +403,7 @@ def save_report(history: list):
         return
     yield (
         f"已保存报告 #{report_id}：**{title}**"
-        "（只保存当前这一轮，不会合并之前的报告）。"
+        f"（当前报告段 {rounds} 轮，不会合并上一份报告）。"
     )
 
 
@@ -382,7 +430,7 @@ _CAPABILITIES = """
 _TIPS = """
 - 先在「采集」完成入库与向量化。
 - 回答基于本地数据，本地没有的时效信息才联网。
-- 「保存为报告」只保存当前这一轮回答，不会合并之前的报告；经营报告、舆情报告请分别保存。
+- 「保存为报告」会整理当前报告段（从最近一次报告请求开始），自动去重、统一前后口径；不会合并上一份报告。
 - 「停止」可中止当前生成，「开启新对话」会清空历史。
 """
 
