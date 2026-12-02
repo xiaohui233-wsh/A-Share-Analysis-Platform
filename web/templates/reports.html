@@ -1,0 +1,197 @@
+{% extends "base.html" %}
+{% block title %}报告 · 上市公司经营分析平台{% endblock %}
+{% block body_class %}page-reports{% endblock %}
+
+{% block content %}
+<div class="page-stack" x-data="reportsPage()" x-cloak>
+
+  <div class="page-head">
+    <div>
+      <h1>报告</h1>
+      <p class="help">AI分析生成并保存的报告，按公司归档，可直接查看与下载</p>
+    </div>
+  </div>
+
+  <div class="banner-err" x-show="err" x-text="err"></div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">报告列表</h2>
+      <div class="flex items-center gap-2">
+        <input class="form-input" style="width: 180px" x-model="filterText" x-company-picker
+               placeholder="搜索公司">
+        <select class="form-select" style="width: 180px" x-model="selectedCode">
+          <option value="">全部公司</option>
+          <template x-for="c in companyOptions()" :key="c.code">
+            <option :value="c.code" x-text="c.label"></option>
+          </template>
+        </select>
+      </div>
+    </div>
+    <div class="list-scroll">
+      <template x-for="group in reportGroups()" :key="group.code">
+        <details class="doc-group">
+          <summary>
+            <span class="font-medium" x-text="group.label"></span>
+            <span class="help" x-text="group.rows.length + ' 份报告'"></span>
+          </summary>
+          <table class="app-table">
+            <thead>
+              <tr><th>生成时间</th><th>标题</th><th>类型</th><th>操作</th></tr>
+            </thead>
+            <tbody>
+              <template x-for="rep in group.rows" :key="rep.report_id">
+                <tr>
+                  <td x-text="rep.created_at || '—'"></td>
+                  <td><a href="#" @click.prevent="openReport(rep.report_id)" x-text="rep.title"></a></td>
+                  <td x-text="typeName(rep.report_type)"></td>
+                  <td>
+                    <a class="btn btn-secondary btn-sm" :href="'/api/reports/' + rep.report_id + '/download?fmt=docx'"
+                       x-show="rep.docx_path">Word</a>
+                    <a class="btn btn-secondary btn-sm" :href="'/api/reports/' + rep.report_id + '/download?fmt=pdf'"
+                       x-show="rep.pdf_path">PDF</a>
+                    <button class="btn btn-secondary btn-sm" @click="exportReport(rep.report_id)"
+                            x-show="!rep.docx_path || !rep.pdf_path">导出</button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </details>
+      </template>
+    </div>
+    <p class="help" x-show="!reports.length">还没有报告，去「AI分析」提问并点「保存为报告」。</p>
+  </div>
+
+  <div class="card" x-show="current">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title" x-text="current ? current.title : ''"></h2>
+        <p class="card-subtitle" x-text="current ? ((current.ts_code || '未归类') + ' · ' + (current.created_at || '')) : ''"></p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button class="btn btn-secondary btn-sm" @click="exportReport(current.report_id)">导出 Word / PDF</button>
+        <button class="btn btn-secondary btn-sm" @click="current = null">收起</button>
+      </div>
+    </div>
+    <div class="report-md" x-ref="reportBox"></div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script>
+  document.addEventListener('alpine:init', () => {
+    Alpine.data('reportsPage', () => ({
+      reports: [],
+      current: null,
+      selectedCode: '',
+      filterText: '',
+      err: '',
+
+      async init() {
+        await this.loadReports();
+        const first = this.reports[0];
+        if (first) await this.openReport(first.report_id);
+      },
+
+      async loadReports() {
+        try {
+          this.reports = (await App.get('/api/reports?limit=200')) || [];
+        } catch (e) {
+          this.err = '取报告列表失败：' + e.message;
+        }
+      },
+
+      companyOptions() {
+        const map = new Map();
+        for (const r of this.reports) {
+          if (!r.ts_code || map.has(r.ts_code)) continue;
+          map.set(r.ts_code, { code: r.ts_code, label: (r.name ? r.name + ' ' : '') + r.ts_code });
+        }
+        return [...map.values()];
+      },
+
+      // 按公司分组折叠；没有公司代码的报告归入「未归类」
+      reportGroups() {
+        const f = (this.selectedCode || this.filterText || '').trim().toLowerCase();
+        const map = new Map();
+        for (const r of this.reports) {
+          const hay = ((r.name || '') + ' ' + (r.ts_code || '')).toLowerCase();
+          if (f && !hay.includes(f)) continue;
+          const key = r.ts_code || '';
+          if (!map.has(key)) map.set(key, { name: r.name || '', rows: [] });
+          map.get(key).rows.push(r);
+        }
+        return [...map.entries()].map(([code, g]) => ({
+          code,
+          label: code ? (g.name ? g.name + ' ' : '') + code : '未归类',
+          rows: g.rows,
+        }));
+      },
+
+      typeName(type) {
+        return {
+          chat: '对话报告',
+          financial: '财务分析',
+          announce: '公告解读',
+          news: '舆情周报',
+          deep: '深度研究',
+        }[type] || type || '报告';
+      },
+
+      async openReport(id) {
+        try {
+          const rep = await App.get('/api/reports/' + id);
+          this.current = rep;
+          this.$nextTick(() => this.renderMarkdown(rep.content_md || ''));
+        } catch (e) {
+          App.toast('取报告失败：' + e.message, 'danger');
+        }
+      },
+
+      renderMarkdown(md) {
+        const box = this.$refs.reportBox;
+        if (!box) return;
+        box.innerHTML = window.marked ? window.marked.parse(md) : '';
+        if (!window.marked) box.textContent = md;
+        // 核心指标表按卡片样式展示；附录默认折叠，导出仍保留完整顺序
+        box.querySelectorAll('h2').forEach((h) => {
+          const text = h.textContent || '';
+          if (text.includes('核心指标')) {
+            const table = h.nextElementSibling;
+            if (table && table.tagName === 'TABLE') table.classList.add('metric-table');
+          }
+          if (text.startsWith('附录')) {
+            const details = document.createElement('details');
+            details.className = 'appendix';
+            const summary = document.createElement('summary');
+            summary.textContent = '展开完整明细与计算口径';
+            details.appendChild(summary);
+            let node = h.nextElementSibling;
+            while (node) {
+              const next = node.nextElementSibling;
+              details.appendChild(node);
+              node = next;
+            }
+            h.insertAdjacentElement('afterend', details);
+          }
+        });
+      },
+
+      async exportReport(id) {
+        const r = await App.post('/api/reports/' + id + '/export', {});
+        if (r && r.ok === false) {
+          App.toast(r.message || '导出失败', 'danger');
+          return;
+        }
+        App.toast('已导出，列表里可直接下载', 'success');
+        await this.loadReports();
+        if (this.current && this.current.report_id === id) await this.openReport(id);
+      },
+    }));
+  });
+</script>
+{% endblock %}

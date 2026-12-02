@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% block title %}系统自检 · 上市公司经营分析平台{% endblock %}
+{% block body_class %}page-system{% endblock %}
+
+{% block content %}
+<div class="page-stack" x-data="systemPage()" x-cloak>
+
+  <div class="page-head">
+    <div>
+      <h1>系统自检</h1>
+    </div>
+    <button class="btn btn-primary" @click="loadAll()" :disabled="loading">重新自检</button>
+  </div>
+
+  <div class="banner-err" x-show="err" x-text="err"></div>
+
+  <div class="card">
+    <div class="kb-status-row">
+      <span>自检 <b x-text="checks.length"></b> 项</span>
+      <span>正常 <b x-text="countOf('OK')"></b></span>
+      <span :class="countOf('WARN') > 0 ? 'kb-status-bad' : ''">警告 <b x-text="countOf('WARN')"></b></span>
+      <span :class="countOf('ERROR') > 0 ? 'kb-status-bad' : ''">异常 <b x-text="countOf('ERROR')"></b></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">需要注意</h2>
+    </div>
+    <table class="app-table" x-show="problemChecks().length">
+      <thead><tr><th>项目</th><th>情况</th><th>状态</th></tr></thead>
+      <tbody>
+        <template x-for="row in problemChecks()" :key="row.item">
+          <tr>
+            <td x-text="labelOf(row.item)"></td>
+            <td x-text="valueOf(row)"></td>
+            <td><span class="badge" :class="badgeOf(row.status)" x-text="statusText(row.status)"></span></td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    <p class="help" x-show="checks.length && !problemChecks().length">全部正常，没有需要注意的项。</p>
+    <p class="help" x-show="!checks.length">正在自检…</p>
+    <details class="doc-group" x-show="okChecks().length">
+      <summary>
+        <span class="font-medium">正常项</span>
+        <span class="help" x-text="okChecks().length + ' 项'"></span>
+      </summary>
+      <table class="app-table">
+        <thead><tr><th>项目</th><th>情况</th><th>状态</th></tr></thead>
+        <tbody>
+          <template x-for="row in okChecks()" :key="row.item">
+            <tr>
+              <td x-text="labelOf(row.item)"></td>
+              <td x-text="valueOf(row)"></td>
+              <td><span class="badge" :class="badgeOf(row.status)" x-text="statusText(row.status)"></span></td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </details>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">最近失败记录</h2>
+      <div class="flex items-center gap-2">
+        <button class="btn btn-secondary btn-sm" @click="loadRuns()">刷新</button>
+      </div>
+    </div>
+    <div class="list-scroll">
+    <table class="app-table">
+      <thead>
+        <tr><th>开始</th><th>结束</th><th>类型</th><th>名称</th><th>公司</th><th>状态</th><th>详情</th></tr>
+      </thead>
+      <tbody>
+        <template x-for="run in runs" :key="run.run_id">
+          <tr>
+            <td x-text="run.started_at || '—'"></td>
+            <td x-text="run.finished_at || '—'"></td>
+            <td x-text="kindText(run.kind)"></td>
+            <td x-text="nameText(run.name)"></td>
+            <td x-text="run.ts_code || '—'"></td>
+            <td><span class="badge" :class="run.status === 'done' ? 'badge-success' : (run.status === 'running' ? 'badge-info' : 'badge-danger')"
+                      x-text="runText(run.status)"></span></td>
+            <td>
+              <button class="btn btn-secondary btn-sm" @click="showLog(run)">查看日志</button>
+            </td>
+          </tr>
+        </template>
+        <tr x-show="!runs.length">
+          <td colspan="7" class="help">还没有失败记录。</td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+  </div>
+
+  <div class="card" x-show="logRun">
+    <div class="card-header">
+      <h2 class="card-title" x-text="logRun ? '日志 · ' + nameText(logRun.name) : ''"></h2>
+      <button class="btn btn-secondary btn-sm" @click="logRun = null">收起</button>
+    </div>
+    <textarea class="form-textarea" rows="16" readonly :value="logRun ? (logRun.log_text || '（无日志）') : ''"
+              style="font-family: ui-monospace, Consolas, monospace; font-size: 12px"></textarea>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener('alpine:init', () => {
+    Alpine.data('systemPage', () => ({
+      checks: [],
+      runs: [],
+      onlyError: true,
+      loading: false,
+      err: '',
+      logRun: null,
+
+      // 后端已直接下发中文名；这里只补几个固定项，不展示表名与路径
+      labels: {
+        '联网检索': '联网检索',
+        '知识库索引': '知识库索引',
+        '索引构建时间': '索引构建时间',
+      },
+
+      async init() {
+        await this.loadAll();
+      },
+
+      async loadAll() {
+        this.loading = true;
+        this.err = '';
+        try {
+          this.checks = (await App.get('/api/health')) || [];
+        } catch (e) {
+          this.err = '自检失败：' + e.message;
+        }
+        await this.loadRuns();
+        this.loading = false;
+      },
+
+      async loadRuns() {
+        const url = '/api/system/runs?limit=10' + (this.onlyError ? '&only_error=true' : '');
+        try {
+          this.runs = (await App.get(url)) || [];
+        } catch (e) {
+          this.err = '取运行记录失败：' + e.message;
+        }
+      },
+
+      problemChecks() {
+        return this.checks.filter((r) => r.status !== 'OK');
+      },
+
+      okChecks() {
+        return this.checks.filter((r) => r.status === 'OK');
+      },
+
+      showLog(run) {
+        this.logRun = run;
+      },
+
+      labelOf(item) {
+        if (this.labels[item]) return this.labels[item];
+        if (item.indexOf('依赖 ') === 0) return item;
+        return item;
+      },
+
+      valueOf(row) {
+        return row.value;
+      },
+
+      countOf(status) {
+        return this.checks.filter((r) => r.status === status).length;
+      },
+
+      badgeOf(status) {
+        return { OK: 'badge-success', WARN: 'badge-warning', ERROR: 'badge-danger' }[status] || 'badge-gray';
+      },
+
+      statusText(status) {
+        return { OK: '正常', WARN: '待补', ERROR: '异常' }[status] || status || '—';
+      },
+
+      runText(status) {
+        return { done: '完成', running: '运行中', error: '失败' }[status] || status || '—';
+      },
+
+      kindText(kind) {
+        return {
+          collect: '采集', workflow: '工作流', kb_parse: '文档解析',
+          kb_index: '索引构建', kb_ingest: '知识库入库', live: '任务',
+        }[kind] || kind || '—';
+      },
+
+      nameText(name) {
+        return {
+          collect_company: '按公司采集',
+          company_profile: '公司速览',
+          announcement_digest: '公告解读',
+          news_sentiment: '舆情周报',
+          deep_report: '深度研究',
+        }[name] || name || '—';
+      },
+    }));
+  });
+</script>
+{% endblock %}

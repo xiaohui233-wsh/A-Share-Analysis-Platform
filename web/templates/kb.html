@@ -1,0 +1,255 @@
+{% extends "base.html" %}
+{% block title %}知识库 · 上市公司经营分析平台{% endblock %}
+{% block body_class %}page-kb{% endblock %}
+
+{% block content %}
+<div class="page-stack" x-data="kbPage()" x-cloak>
+
+  <div class="page-head">
+    <div>
+      <h1>知识库</h1>
+      <p class="help">手动补充上传资料，上传后自动解析并建索引，供 AI分析检索引用</p>
+    </div>
+    <div class="flex items-center gap-2">
+      <input class="form-input" style="width: 220px" x-model="code" x-company-picker
+             @keydown.enter="loadAll()" placeholder="代码或名称，可留空">
+      <button class="btn btn-secondary" @click="loadAll()">刷新</button>
+    </div>
+  </div>
+
+  <div class="banner-err" x-show="err" x-text="err"></div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">上传文档</h2>
+    </div>
+    <div class="grid-2">
+      <div class="flex-col">
+        <label class="help">公司代码或名称
+          <input class="form-input" x-model="form.ts_code" x-company-picker placeholder="如 600519 / 贵州茅台">
+        </label>
+        <label class="help">文档类型
+          <select class="form-select" x-model="form.doc_type">
+            <template x-for="t in docTypes" :key="t">
+              <option :value="t" x-text="docType(t)"></option>
+            </template>
+          </select>
+        </label>
+      </div>
+      <div class="flex-col">
+        <label class="help">标题（留空用文件名）
+          <input class="form-input" x-model="form.title" placeholder="如 2023 年年度报告">
+        </label>
+        <label class="help">文档文件（PDF / TXT / MD / Word）
+          <input type="file" accept=".pdf,.txt,.md,.docx" class="form-input" @change="pickFile($event)">
+        </label>
+      </div>
+    </div>
+    <div class="flex items-center gap-2" style="margin-top: 12px">
+      <button class="btn btn-primary" @click="upload()" :disabled="!file || !form.ts_code || busy">上传并自动入库</button>
+      <span class="help" x-show="busy" x-text="statusText"></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">文档清单</h2>
+      <div class="flex items-center gap-2">
+        <input class="form-input" style="width: 180px" x-model="filterText" x-company-picker
+               placeholder="搜索公司">
+        <select class="form-select" style="width: 180px" x-model="selectedCode">
+          <option value="">全部公司</option>
+          <template x-for="c in companyOptions()" :key="c.code">
+            <option :value="c.code" x-text="c.label"></option>
+          </template>
+        </select>
+      </div>
+    </div>
+    <div class="list-scroll">
+      <template x-for="group in docGroups()" :key="group.code">
+      <details class="doc-group">
+        <summary>
+          <span class="font-medium" x-text="group.label"></span>
+          <span class="help" x-text="group.rows.length + ' 份 · ' + groupSummary(group.rows)"></span>
+        </summary>
+        <table class="app-table">
+          <thead>
+            <tr><th>标题</th><th>类型</th><th>页数</th><th>片段</th><th>状态</th><th>登记时间</th></tr>
+          </thead>
+          <tbody>
+            <template x-for="doc in group.rows" :key="doc.doc_id">
+              <tr>
+                <td x-text="doc.title"></td>
+                <td x-text="docType(doc.doc_type)"></td>
+                <td x-text="doc.page_count == null ? '—' : doc.page_count"></td>
+                <td x-text="doc.chunk_count == null ? '—' : doc.chunk_count"></td>
+                <td>
+                  <span class="badge" :class="statusBadge(doc.status)" x-text="statusText2(doc.status)"></span>
+                  <span class="help" x-show="doc.error_text" x-text="doc.error_text"></span>
+                </td>
+                <td x-text="doc.created_at || '—'"></td>
+              </tr>
+            </template>
+          </tbody>
+        </table>
+        </details>
+      </template>
+    </div>
+    <p class="help" x-show="!documents.length">还没有文档，先上传。</p>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener('alpine:init', () => {
+    Alpine.data('kbPage', () => ({
+      code: '',
+      selectedCode: '',
+      filterText: '',
+      documents: [],
+      stats: { total: 0, by_status: {} },
+      docTypes: ['annual', 'report', 'announce', 'other'],
+      form: { ts_code: '', doc_type: 'annual', title: '' },
+      file: null,
+      busy: false,
+      err: '',
+      statusText: '',
+
+      async init() {
+        this.code = App.lastCompany();
+        await this.loadAll();
+        const job = App.activeJob('kb_ingest');
+        if (job) {
+          this.code = job.code || this.code;
+          await this.waitJob(job.jobId);
+        }
+      },
+
+      async loadAll() {
+        this.err = '';
+        const q = (this.code || '').trim();
+        const url = '/api/kb/overview' + (q ? '?ts_code=' + encodeURIComponent(q) : '');
+        try {
+          const r = await App.get(url);
+          this.documents = r.documents || [];
+          this.stats = r.stats || { total: 0, by_status: {} };
+          if (r.doc_types && r.doc_types.length) this.docTypes = r.doc_types;
+          if (!this.form.ts_code && q) this.form.ts_code = q;
+        } catch (e) {
+          this.err = '取知识库概览失败：' + e.message;
+        }
+      },
+
+      docType(t) {
+        return { annual: '年报', report: '研报', announce: '公告', other: '其它' }[t] || t || '—';
+      },
+
+      statusText2(s) {
+        return { pending: '待解析', parsed: '已解析', indexed: '已入索引', failed: '失败' }[s] || s || '—';
+      },
+
+      statusBadge(s) {
+        return {
+          pending: 'badge-warning', parsed: 'badge-info', indexed: 'badge-success', failed: 'badge-danger',
+        }[s] || 'badge-gray';
+      },
+
+      companyOptions() {
+        const map = new Map();
+        for (const d of this.documents) {
+          if (!d.ts_code || map.has(d.ts_code)) continue;
+          map.set(d.ts_code, { code: d.ts_code, label: (d.name ? d.name + ' ' : '') + d.ts_code });
+        }
+        return [...map.values()];
+      },
+
+      // 文档按公司分组折叠，默认全收起；搜索框模糊匹配名称/代码，右侧下拉精确选
+      docGroups() {
+        const f = (this.selectedCode || this.filterText || '').trim().toLowerCase();
+        const map = new Map();
+        for (const d of this.documents) {
+          const hay = ((d.name || '') + ' ' + (d.ts_code || '')).toLowerCase();
+          if (f && !hay.includes(f)) continue;
+          const key = d.ts_code || '—';
+          if (!map.has(key)) map.set(key, { name: d.name || '', rows: [] });
+          map.get(key).rows.push(d);
+        }
+        return [...map.entries()].map(([code, g]) => ({
+          code,
+          label: (g.name ? g.name + ' ' : '') + code,
+          rows: g.rows,
+        }));
+      },
+
+      groupSummary(rows) {
+        const count = (s) => rows.filter((r) => r.status === s).length;
+        const parts = [];
+        if (count('pending')) parts.push('待解析 ' + count('pending'));
+        if (count('parsed')) parts.push('已解析 ' + count('parsed'));
+        if (count('indexed')) parts.push('已入索引 ' + count('indexed'));
+        if (count('failed')) parts.push('失败 ' + count('failed'));
+        return parts.join(' · ');
+      },
+
+      pickFile(ev) {
+        this.file = ev.target.files && ev.target.files[0] ? ev.target.files[0] : null;
+      },
+
+      async upload() {
+        if (!this.file) return;
+        this.err = '';
+        this.busy = true;
+        this.statusText = '正在上传…';
+        const body = new FormData();
+        body.append('file', this.file);
+        body.append('ts_code', this.form.ts_code);
+        body.append('doc_type', this.form.doc_type);
+        body.append('title', this.form.title);
+        try {
+          const resp = await fetch('/api/kb/upload', { method: 'POST', body });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.detail || ('HTTP ' + resp.status));
+          App.rememberCompany(this.form.ts_code);
+          this.file = null;
+          if (data.job_id) {
+            App.rememberJob({
+              jobId: data.job_id,
+              kind: 'kb_ingest',
+              code: this.form.ts_code,
+              startedAt: Date.now(),
+            });
+            await this.waitJob(data.job_id);
+          } else {
+            await this.loadAll();
+          }
+        } catch (e) {
+          this.err = '上传失败：' + e.message;
+        } finally {
+          this.busy = false;
+          this.statusText = '';
+        }
+      },
+
+      async waitJob(jobId) {
+        this.busy = true;
+        this.statusText = '已上传，正在解析并建索引…';
+        const r = await App.resumeJob(jobId, (snap) => {
+          if (snap.status === 'running') {
+            this.statusText = '解析建索引中，已用 ' + snap.elapsed + ' 秒';
+          }
+        }, { pollMs: 1500, maxMs: 3600000 });
+        this.busy = false;
+        this.statusText = '';
+        if (!r.ok) {
+          this.err = r.message || '自动入库失败';
+        } else {
+          App.toast('已自动解析并入库', 'success');
+        }
+        await this.loadAll();
+      },
+    }));
+  });
+</script>
+{% endblock %}

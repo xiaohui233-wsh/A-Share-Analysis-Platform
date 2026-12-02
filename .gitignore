@@ -1,0 +1,33 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+# 运行产物与本地数据（采集日志、知识库 PDF、报告导出等）
+data/
+outputs/
+
+# 第三方研究引擎依赖保留，保证 clone 后开箱即用；
+# 只排除其中的运行时数据、报告导出与个人会话。
+third_party/charles_bundle/charles-nanobot/data/
+third_party/charles_bundle/charles-nanobot/sessions/
+third_party/charles_bundle/charles-nanobot/reports/
+third_party/charles_bundle/charles-nanobot/test_biz_skill_creator.py
+third_party/charles_bundle/charles-nanobot/.nanobot/
+third_party/charles_bundle/charles-nanobot/memory/HISTORY.md
+
+# 第三方框架的示例数据与测试不参与运行，控制仓库体积
+third_party/charles_bundle/nanobot-main/tests/
+third_party/charles_bundle/nanobot-main/case/
+
+# 工具缓存与 IDE 目录
+.ruff_cache/
+.screenshots/
+.trae/
+
+# 系统与 IDE
+.DS_Store
+Thumbs.db
+*.sqlite3
+*.db

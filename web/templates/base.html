@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}上市公司经营分析平台{% endblock %}</title>
+    <link rel="icon" type="image/png" href="/static/favicon.png">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.5/400.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.5/500.css">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-sc@5.2.5/600.css">
+    <link rel="stylesheet" href="/static/css/main.css?v=ui7">
+    <script defer src="/static/js/main.js?v=ui6"></script>
+    <script defer src="https://unpkg.com/alpinejs@3.13.5/dist/cdn.min.js"></script>
+    <style>[x-cloak] { display: none !important; }</style>
+    {% block head_extra %}{% endblock %}
+</head>
+<body class="app-body {% block body_class %}{% endblock %}">
+<div class="app-shell">
+  <aside class="app-sidebar">
+    <a href="/collect" class="sidebar-brand" title="上市公司经营分析平台">
+      <span class="sb-brand-mark">经</span>
+      <span class="sb-brand-text">
+        <span class="sb-brand-name">上市公司</span>
+        <span class="sb-brand-sub">经营分析平台</span>
+      </span>
+    </a>
+    <nav class="sidebar-nav" aria-label="主功能">
+      <p class="sidebar-group">研究链路</p>
+      <a href="/collect" class="sidebar-btn {% if active=='collect' %}active-step{% endif %}">
+        <span class="sb-step">01</span><span class="sb-label">采集</span>
+      </a>
+      <a href="/chat" class="sidebar-btn {% if active=='chat' %}active-step{% endif %}">
+        <span class="sb-step">02</span><span class="sb-label">AI分析</span>
+      </a>
+      <a href="/reports" class="sidebar-btn {% if active=='reports' %}active-step{% endif %}">
+        <span class="sb-step">03</span><span class="sb-label">报告</span>
+      </a>
+      <a href="/kb" class="sidebar-btn {% if active=='kb' %}active-step{% endif %}">
+        <span class="sb-step">04</span><span class="sb-label">知识库</span>
+      </a>
+    </nav>
+    <a href="/system" class="sidebar-btn sidebar-btn-bottom {% if active=='system' %}active-step{% endif %}">
+      <span class="sb-step">05</span><span class="sb-label">系统</span>
+    </a>
+  </aside>
+
+  <div class="app-workspace">
+    <main class="app-main app-main-shell">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+{% block scripts %}{% endblock %}
+</body>
+</html>

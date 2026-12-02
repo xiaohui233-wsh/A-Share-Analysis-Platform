@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}AI分析 · 上市公司经营分析平台{% endblock %}
+{% block body_class %}page-chat{% endblock %}
+
+{% block content %}
+<div class="chat-shell">
+  <iframe id="ai-chat-frame" title="AI分析" class="chat-iframe"></iframe>
+</div>
+<script>
+  (function () {
+    const frame = document.getElementById('ai-chat-frame');
+    let code = '';
+    try {
+      code = localStorage.getItem('app.lastCompany') || '';
+    } catch (e) { /* 隐私模式下读不到就留空 */ }
+    frame.src = '/gradio-chat/' + (code ? '?ts_code=' + encodeURIComponent(code) : '');
+  })();
+</script>
+{% endblock %}

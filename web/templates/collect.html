@@ -1,0 +1,253 @@
+{% extends "base.html" %}
+{% block title %}数据采集 · 上市公司经营分析平台{% endblock %}
+{% block body_class %}page-collect{% endblock %}
+
+{% block content %}
+<div class="page-stack" x-data="collectPage()" x-cloak>
+
+  <div class="page-head">
+    <div>
+      <h1>数据采集</h1>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2 class="card-title">采集范围</h2></div>
+    <div class="toolbar-row">
+      <input class="form-input" style="width: 260px" x-model="code" x-company-picker
+             @keydown.enter="run()" placeholder="代码或名称，如 600519 / 贵州茅台">
+      <label class="help">起始日期（留空用默认）
+        <input type="date" class="form-input" style="width: 160px" x-model="start">
+      </label>
+      <label class="help">结束日期（留空用今天）
+        <input type="date" class="form-input" style="width: 160px" x-model="end">
+      </label>
+    </div>
+    <p class="help" style="margin-top: 10px" x-show="defaults" x-text="defaultsText()"></p>
+  </div>
+
+  <div class="card">
+    <div class="card-header">
+      <h2 class="card-title">数据类型</h2>
+      <span class="help" x-text="'已选 ' + picked.length + ' 项'"></span>
+    </div>
+    <div class="grid-3">
+      <template x-for="task in tasks" :key="task.key">
+        <label class="flex items-start gap-2">
+          <input type="checkbox" :value="task.key" x-model="picked" style="margin-top: 3px">
+          <span>
+            <span class="font-medium" x-text="taskName(task.key)"></span>
+            <span class="help" style="display: block; margin-top: 2px" x-text="task.label"></span>
+          </span>
+        </label>
+      </template>
+    </div>
+    <div class="flex flex-wrap gap-2" style="margin-top: 14px">
+      <button class="btn btn-primary" @click="run()" :disabled="running || !picked.length">开始采集</button>
+      <button class="btn btn-secondary" @click="reset()" :disabled="running">恢复默认勾选</button>
+    </div>
+  </div>
+
+  <div class="banner-err" x-show="err" x-text="err"></div>
+
+  <div class="card" x-show="running || log.length" x-ref="logCard">
+    <div class="card-header">
+      <h2 class="card-title">采集进度</h2>
+      <div class="flex items-center gap-2">
+        <span class="help" x-text="statusText"></span>
+        <button class="btn btn-secondary btn-sm" @click="logOpen = !logOpen"
+                x-text="(logOpen ? '收起日志' : '展开日志') + '（' + log.length + '）'"></button>
+      </div>
+    </div>
+    <p class="help log-preview" x-show="!logOpen" x-text="log.length ? log[log.length - 1] : '等待后台开始'"></p>
+    <div x-show="logOpen">
+      <textarea class="form-textarea" rows="16" readonly x-ref="logBox" :value="log.join('\n')"
+                style="font-family: ui-monospace, Consolas, monospace; font-size: 12px"></textarea>
+    </div>
+  </div>
+
+  <div class="card" x-show="summary">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title" x-text="summary ? '本次采集结果 · ' + (summary.name || summary.ts_code) : ''"></h2>
+        <p class="help">数据已入库，并自动完成文本解析与向量化</p>
+      </div>
+    </div>
+    <table class="app-table">
+      <tbody>
+        <tr x-show="summary && summary.period">
+          <td>请求区间</td>
+          <td x-text="summary && summary.period ? fmtDate(summary.period.start) + ' 至 ' + fmtDate(summary.period.end) + '（已有数据按库内水位增量）' : ''"></td>
+        </tr>
+        <tr x-show="summary && summary.tasks && summary.tasks.bars">
+          <td>行情</td><td x-text="summary ? '已更新至 ' + summary.tasks.bars : ''"></td>
+        </tr>
+        <tr x-show="summary && summary.tasks && summary.tasks.finance">
+          <td>财务数据</td><td x-text="summary ? '已更新至公告日 ' + summary.tasks.finance : ''"></td>
+        </tr>
+        <tr x-show="summary && summary.tasks && summary.tasks.announce != null">
+          <td>公告</td><td x-text="summary ? summary.tasks.announce + ' 条（年报 PDF 已登记知识库）' : ''"></td>
+        </tr>
+        <tr x-show="summary && summary.tasks && summary.tasks.news != null">
+          <td>新闻舆情</td><td x-text="summary ? summary.tasks.news + ' 条（含情感标注）' : ''"></td>
+        </tr>
+        <tr x-show="summary && summary.tasks && summary.tasks.consensus != null">
+          <td>业绩预测</td><td x-text="summary ? summary.tasks.consensus + ' 条（券商一致预期）' : ''"></td>
+        </tr>
+        <tr x-show="summary && summary.rag">
+          <td>知识库</td>
+          <td x-text="summary && summary.rag ? ('已自动解析 ' + ((summary.rag.parsed && summary.rag.parsed.parsed) || 0) + ' 份，索引新增 ' + ((summary.rag.index && (summary.rag.index.added_chunks || summary.rag.index.total_chunks)) || 0) + ' 块') : ''"></td>
+        </tr>
+      </tbody>
+    </table>
+    <div class="flex flex-wrap gap-2" style="margin-top: 14px">
+      <a class="btn btn-primary" href="/chat">去 AI分析 →</a>
+      <a class="btn btn-secondary" href="/kb">补充上传文档</a>
+    </div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener('alpine:init', () => {
+    Alpine.data('collectPage', () => ({
+      tasks: [],
+      picked: [],
+      code: '',
+      start: '',
+      end: '',
+      running: false,
+      log: [],
+      logOpen: false,
+      err: '',
+      statusText: '',
+      summary: null,
+      defaults: null,
+
+      async init() {
+        this.code = App.lastCompany();
+        try {
+          this.tasks = (await App.get('/api/collect/tasks')) || [];
+          this.defaults = await App.get('/api/collect/defaults');
+        } catch (e) {
+          this.err = '取采集项失败：' + e.message;
+          return;
+        }
+        this.reset();
+        const job = App.activeJob('collect');
+        if (job) {
+          this.code = job.code || this.code;
+          await this.resume(job);
+        }
+      },
+
+      reset() {
+        this.picked = this.tasks.filter((t) => t.default).map((t) => t.key);
+      },
+
+      taskName(key) {
+        return { basic: '基础信息', bars: '行情', finance: '财务数据', announce: '公告', news: '新闻舆情', consensus: '业绩预测' }[key] || key;
+      },
+
+      ymd(value) {
+        return value ? value.replaceAll('-', '') : null;
+      },
+
+      fmtDate(value) {
+        const s = String(value || '');
+        return /^\d{8}$/.test(s) ? s.slice(0, 4) + '-' + s.slice(4, 6) + '-' + s.slice(6, 8) : (s || '—');
+      },
+
+      defaultsText() {
+        if (!this.defaults) return '';
+        const d = this.defaults;
+        return '默认区间：' + this.fmtDate(d.start_date) + ' 至 ' + this.fmtDate(d.end_date)
+          + '；财务从 ' + this.fmtDate(d.fina_start_date) + ' 起；'
+          + '已有数据按库内最新日期增量；公告回看 ' + d.announce_years + ' 年，新闻最多 ' + d.news_limit + ' 条。';
+      },
+
+      async run() {
+        const code = (this.code || '').trim();
+        if (!code) { this.err = '请先填公司代码或名称'; return; }
+        if (!this.picked.length) { this.err = '至少勾选一项数据类型'; return; }
+        this.err = '';
+        this.log = [];
+        this.logOpen = false;
+        this.summary = null;
+        this.running = true;
+        this.statusText = '已提交，等待后台开始';
+
+        const body = {
+          ts_code: code,
+          tasks: this.picked.slice(),
+          start: this.ymd(this.start),
+          end: this.ymd(this.end),
+        };
+        const r = await App.startJob('/api/collect/run', body, (snap) => {
+          this.log = (snap.log || []).slice();
+          this.statusText = snap.status === 'running' ? '运行中，已用 ' + snap.elapsed + ' 秒' : this.statusText;
+          this.scrollLog();
+        }, { pollMs: 1500, maxMs: 1800000, kind: 'collect', code });
+
+        this.finish(r, code);
+      },
+
+      async resume(job) {
+        this.err = '';
+        this.log = [];
+        this.logOpen = false;
+        this.running = true;
+        this.statusText = '恢复上次采集任务…';
+        const r = await App.resumeJob(job.jobId, (snap) => {
+          this.log = (snap.log || []).slice();
+          if (snap.status === 'running') this.statusText = '运行中，已用 ' + snap.elapsed + ' 秒';
+          this.scrollLog();
+        }, { pollMs: 1500, maxMs: 1800000 });
+        this.finish(r, job.code || this.code);
+      },
+
+      finish(r, code) {
+        this.running = false;
+        if (!r.ok) {
+          let msg = r.message || '采集失败';
+          if (/getaddrinfo failed|NameResolutionError|api\.waditu\.com/i.test(msg)) {
+            msg = '无法连接 Tushare（api.waditu.com 解析失败）：请检查网络/DNS 或代理后重试；新闻/公告走其他数据源。';
+          }
+          this.err = msg;
+          this.statusText = '失败';
+          if (r.snapshot && r.snapshot.log) this.log = r.snapshot.log.slice();
+          this.revealError();
+          return;
+        }
+        this.statusText = '完成，耗时 ' + (r.snapshot ? r.snapshot.elapsed : 0) + ' 秒';
+        this.summary = r.snapshot ? r.snapshot.result : null;
+        App.rememberCompany(code);
+        App.toast('采集完成', 'success');
+      },
+
+      // 失败时自动展开日志并把首个错误行滚到可见区域
+      revealError() {
+        this.logOpen = true;
+        this.$nextTick(() => {
+          const card = this.$refs.logCard;
+          if (card) card.scrollIntoView({ block: 'start' });
+          const box = this.$refs.logBox;
+          if (!box) return;
+          const i = this.log.findIndex((line) => /\[错误\]|Error|失败/.test(line));
+          box.scrollTop = i >= 0 ? Math.max(0, i - 2) * 16 : box.scrollHeight;
+        });
+      },
+
+      scrollLog() {
+        if (!this.logOpen) return;
+        this.$nextTick(() => {
+          const box = this.$refs.logBox;
+          if (box) box.scrollTop = box.scrollHeight;
+        });
+      },
+    }));
+  });
+</script>
+{% endblock %}

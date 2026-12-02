@@ -1,0 +1,31 @@
+tushare
+pandas>=2.0,<3
+numpy
+pyyaml
+matplotlib
+pymysql
+akshare
+openai
+requests
+python-dotenv
+fastapi
+uvicorn[standard]
+jinja2
+python-multipart
+gradio>=4.0,<6.0
+# 知识库 RAG：解析 + 向量索引 + 混合检索
+PyPDF2>=3.0,<4
+PyMuPDF>=1.24
+langchain-openai>=0.3,<0.4
+langchain-community>=0.3,<0.4
+langchain-core>=0.3,<0.4
+langchain-text-splitters>=0.3,<0.4
+faiss-cpu>=1.8,<2
+rank-bm25>=0.2,<0.3
+jieba>=0.42,<1
+# 报告导出：docx 与 pdf
+python-docx>=1.1
+reportlab>=4.0
+pydantic-settings>=2.12,<3.0
+loguru>=0.7,<1.0
+httpx>=0.28,<1.0

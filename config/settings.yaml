@@ -1,0 +1,108 @@
+# 上市公司数据与信息研究平台：数据、模型、知识库与报告配置集中在此
+# 交易账户、策略、风控、回测类参数已随交易功能一并移除
+
+db:
+  # 库名/字符集/批量等非敏感项放这里；host/user/password 走 .env
+  database: xiaohui_trade_std
+  port: 3306
+  charset: utf8mb4
+  batch_size: 2000          # executemany 每批行数
+
+charles:
+  # 嵌入模型（须与知识库索引 index_meta.json 一致；更换需重建索引）
+  embedding_model: BAAI/bge-m3
+  siliconflow_base_url: "https://api.siliconflow.cn/v1"
+  siliconflow_api_key_env: SILICONFLOW_API_KEY
+
+llm:
+  # provider 可切换（环境变量 LLM_PROVIDER 覆盖），对话均走 OpenAI 兼容协议；密钥一律走环境变量
+  provider: deepseek
+  timeout: 60
+  max_retries: 2
+  providers:
+    deepseek:
+      base_url: "https://api.deepseek.com"
+      model: "deepseek-flash"      # 官方现行推荐名，实际由 V4.1-Flash-1017 服务
+      api_key_env: DEEPSEEK_API_KEY
+      # DeepSeek 自研搜索引擎的独立检索接口，是本平台唯一的联网检索链路
+      search_api_path: "/v1/tools/search"
+    dashscope:
+      # 阿里云百炼：可选 qwen / glm / deepseek 等多种模型
+      # base_url 含地域与业务空间 ID（如 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1），
+      # 且 API Key 按地域绑定，启用前按控制台填写（也可用 DASHSCOPE_BASE_URL 覆盖），未填即报错
+      base_url: ""
+      model: "qwen-plus"
+      api_key_env: DASHSCOPE_API_KEY
+      search_api_path: ""          # 百炼联网搜索是 chat 的 enable_search 参数，非独立检索接口
+  # 网页检索取证参数
+  search:
+    count: 5                # 每次检索取几条结果
+    min_authority: 2        # 低于此权威度的结果不作证据
+    max_summary_chars: 240  # 证据摘要截断长度，控制送进模型的上下文
+    sleep_seconds: 0.3      # 逐次检索间隔，规避账号级 QPS 上限
+
+data:
+  # 采集默认起日；按公司增量时以库内最新日期为准，此值只用于首次建库
+  start_date: "20180101"
+  fina_start_date: "20140101"
+  # 行情/财务主数据统一入 MySQL；data 下只放采集日志与知识库文件
+  root: data
+  # 2000积分约每分钟200次，0.4秒间隔避免超频
+  sleep_seconds: 0.4
+
+company:
+  # 首次打开页面时的默认关注公司；页面可自行增删
+  watchlist_default: []
+
+collect:
+  # 采集页默认勾选项，取值 basic / bars / finance / announce / news / consensus / holder
+  default_tasks:
+    - basic
+    - bars
+    - finance
+    - announce
+    - news
+  announce_years: 2         # 公告回看年数，首次采集按此窗口
+  news_limit: 200           # 单次采集新闻条数上限
+
+kb:
+  root: "data/kb"
+  index_dir: "data/kb/index"
+  chunk_size: 800
+  chunk_overlap: 150
+  top_k: 6
+  hybrid_alpha: 0.5         # 混合检索中向量得分权重
+  auto_download_annual: true  # 采集公告时顺带下载年报 PDF
+
+report:
+  output_dir: "outputs/reports"
+  # PDF 导出中文字体（无该字体时导出直接报错，不做替代）
+  pdf_font: "C:/Windows/Fonts/msyh.ttc"
+  max_peer: 8               # 同业对比最多取几家
+
+agent:
+  # nanobot 研究引擎参数：覆盖 third_party/charles_bundle/charles-nanobot/config.json 的默认值
+  temperature: 0.2
+  # 单次回答上限：靠提示词控制实际长度，上限留足避免长报告被截断
+  max_tokens: 8192
+  context_window_tokens: 65536
+  # 工具轮次与单条结果长度：控制检索范围，避免反复查询
+  max_tool_iterations: 10
+  max_tool_result_chars: 8000
+
+chat:
+  # AI 分析页右侧推荐项；点击后填入输入框
+  suggestions:
+    - "分析 600519 贵州茅台最新单季营收、净利润与现金流质量"
+    - "600519 贵州茅台的 ROE 在食品饮料行业处于什么分位"
+    - "梳理 600519 贵州茅台近两个月的公告与舆情要点"
+    - "对比 600519 贵州茅台与五粮液的毛利率和现金流"
+  report_types:
+    - label: "财务经营报告"
+      prompt: "基于本地财务数据，输出一份结论先行的财务分析：核心指标、营收与利润趋势、现金流质量、最多三条风险点。"
+    - label: "行业对比报告"
+      prompt: "基于本地同业数据，输出一份行业对比分析：ROE、净利率、毛利率、资产负债率与估值分位，给出明确结论。"
+    - label: "公告舆情简报"
+      prompt: "基于本地公告与新闻舆情数据，梳理最值得关注的事件、情绪倾向与潜在风险，给出明确结论。"
+    - label: "深度研究提纲"
+      prompt: "基于本地知识库与财务数据，按信息差、逻辑差、预期差、催化剂、风险五个维度输出一份深度研究分析。"
