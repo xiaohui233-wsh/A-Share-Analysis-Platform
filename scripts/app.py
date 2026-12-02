@@ -2,7 +2,7 @@
 """
 上市公司数据与信息研究平台：FastAPI + Jinja2 外壳。
 
-日常唯一入口：python scripts/app.py（默认 http://127.0.0.1:8765）
+日常唯一入口：python scripts/app.py（默认 http://127.0.0.1:8770）
 主链路：采集 /collect、AI 分析 /chat、报告 /reports、知识库 /kb；系统 /system 独立自检页。
 """
 from __future__ import annotations
@@ -79,7 +79,7 @@ app.get("/system", response_class=HTMLResponse)(_page("system"))
 
 
 def main() -> None:
-    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+    uvicorn.run(app, host="127.0.0.1", port=8770, log_level="info")
 
 
 if __name__ == "__main__":

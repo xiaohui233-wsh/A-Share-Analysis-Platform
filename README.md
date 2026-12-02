@@ -72,7 +72,7 @@ python scripts/init_db.py
 python scripts/app.py
 ```
 
-浏览器打开 `http://127.0.0.1:8765`：
+浏览器打开 `http://127.0.0.1:8770`：
 
 - `/collect` 数据采集
 - `/chat` AI 分析
