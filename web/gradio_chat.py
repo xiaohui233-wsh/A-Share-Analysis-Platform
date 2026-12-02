@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import json
 import threading
 import time
 import uuid
@@ -16,14 +17,15 @@ from datetime import datetime
 
 import gradio as gr
 
-from src.agent.stream import ensure_bot, stream_chat
+from src.agent import WORKSPACE
+from src.agent.stream import ensure_bot, loaded_bot, stream_chat
 from src.collect.company import resolve_company
 from src.config import load_settings
 from src.report import builder
 from src.report.consolidate import build_chat_report, build_report_title, ensure_report_title
 from src.web.report_api import _matter
 
-_SESSION = {"id": datetime.now().strftime("%Y%m%d_%H%M%S")}
+_SESSION = {"id": datetime.now().strftime("%Y%m%d_%H%M%S_%f")}
 _TURNS: list[dict] = []
 _TASKS: dict[str, dict] = {}
 _TASK_LOCK = threading.Lock()
@@ -323,7 +325,7 @@ def chat_stream(message: str, history: list):
     """页面生成器：只读后台任务状态，页面断开后任务仍在后台继续。"""
     message = (message or "").strip()
     if not message:
-        yield history, ""
+        yield history, "", gr.update()
         return
 
     task_id = start_analysis(message)
@@ -332,17 +334,18 @@ def chat_stream(message: str, history: list):
         history = _history_messages()
     history.append({"role": "user", "content": message})
     history.append({"role": "assistant", "content": _render_task(_task_snapshot(task_id))})
-    yield history, ""
+    yield history, "", gr.update()
 
     while True:
         task = _task_snapshot(task_id)
         if not task:
             break
         history[-1]["content"] = _render_task(task)
-        yield history, ""
+        yield history, "", gr.update()
         if task["status"] in ("done", "error", "stopped"):
             break
         time.sleep(0.5)
+    yield history, "", _history_list_update(_current_session_key())
 
 
 def resume_last_task():
@@ -373,8 +376,195 @@ def new_analysis():
     with _SEGMENT_LOCK:
         _SEGMENT_ID["id"] += 1
         _SEGMENT_TURNS.clear()
-    _SESSION["id"] = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return [], ""
+    _SESSION["id"] = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    return [], "", _history_list_update(reset=True)
+
+
+def _current_session_key() -> str:
+    return f"ui:{_SESSION['id']}"
+
+
+def _session_manager():
+    """会话沿用 nanobot 的 SessionManager，读写工作区 sessions 目录。"""
+    import nanobot  # noqa: F401  先完成包初始化，避免直接导入子模块触发循环导入
+    from nanobot.session.manager import SessionManager
+
+    return SessionManager(WORKSPACE)
+
+
+def _plain_text(content) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            elif isinstance(block, str):
+                parts.append(block)
+        return "\n".join(parts)
+    return str(content)
+
+
+def _format_tool_args(raw_args) -> str:
+    try:
+        if isinstance(raw_args, dict):
+            return json.dumps(raw_args, ensure_ascii=False, indent=2)
+        return str(raw_args)
+    except (TypeError, ValueError):
+        return str(raw_args)
+
+
+def _session_brief(path: str) -> tuple[str, str]:
+    """读会话文件：标题取第一条用户提问，时间取最近一次更新时间。"""
+    title = ""
+    updated = ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            first = f.readline().strip()
+            if first:
+                meta = json.loads(first)
+                if meta.get("_type") == "metadata":
+                    updated = str(meta.get("updated_at") or "")
+            for line in f:
+                if '"role": "user"' not in line:
+                    continue
+                data = json.loads(line)
+                if data.get("role") != "user":
+                    continue
+                title = " ".join(_plain_text(data.get("content")).split())
+                if title:
+                    break
+    except (OSError, json.JSONDecodeError):
+        return "", ""
+    return title, updated
+
+
+def _fmt_session_time(raw: str) -> str:
+    if not raw:
+        return ""
+    try:
+        return datetime.fromisoformat(raw).strftime("%m-%d %H:%M")
+    except ValueError:
+        return raw[:16].replace("T", " ")
+
+
+def _history_choice_pairs() -> list[tuple[str, str]]:
+    """按最近更新列出已保存的会话，value 为完整 session_key。"""
+    items: list[tuple[str, str, str]] = []
+    for info in _session_manager().list_sessions():
+        key = str(info.get("key") or "")
+        if not key.startswith("ui:"):
+            continue
+        title, updated = _session_brief(str(info.get("path") or ""))
+        if not title:
+            continue
+        updated = updated or str(info.get("updated_at") or "")
+        short = title if len(title) <= 40 else title[:40] + "…"
+        clock = _fmt_session_time(updated)
+        label = f"{short}  ·  {clock}" if clock else short
+        items.append((updated, label, key))
+    items.sort(key=lambda row: row[0], reverse=True)
+    return [(label, value) for _, label, value in items]
+
+
+def _history_list_update(selected: str | None = None, *, reset: bool = False):
+    """刷新历史列表：reset 清空选中；selected 不在新列表时也清空。"""
+    pairs = _history_choice_pairs()
+    if reset:
+        return gr.update(choices=pairs, value=None)
+    if selected is None:
+        return gr.update(choices=pairs)
+    keys = {value for _, value in pairs}
+    return gr.update(choices=pairs, value=selected if selected in keys else None)
+
+
+def refresh_history_list():
+    return _history_list_update(_current_session_key())
+
+
+def _messages_to_chatbot(messages: list) -> list:
+    """把会话消息还原成聊天记录：用户气泡、工具折叠、最终回答。"""
+    history: list[dict] = []
+    pending: list[dict] = []
+
+    def flush() -> None:
+        if pending:
+            history.append({"role": "assistant", "content": _status_html("", 0, pending)})
+
+    for msg in messages:
+        role = msg.get("role")
+        if role == "user":
+            flush()
+            pending.clear()
+            history.append({"role": "user", "content": _plain_text(msg.get("content"))})
+            continue
+        if role == "assistant":
+            tool_calls = msg.get("tool_calls") or []
+            if tool_calls:
+                for call in tool_calls:
+                    fn = call.get("function") if isinstance(call, dict) else None
+                    fn = fn if isinstance(fn, dict) else {}
+                    pending.append({
+                        "id": call.get("id") if isinstance(call, dict) else None,
+                        "name": fn.get("name") or "工具",
+                        "args": _format_tool_args(fn.get("arguments", "")),
+                        "output": "",
+                    })
+                continue
+            content = _plain_text(msg.get("content"))
+            body = _status_html("", 0, pending)
+            pending.clear()
+            history.append({
+                "role": "assistant",
+                "content": f"{body}\n\n{content}" if body else content,
+            })
+            continue
+        if role == "tool":
+            output = _truncate(_plain_text(msg.get("content")), 800)
+            call_id = msg.get("tool_call_id")
+            target = next((t for t in pending if call_id and t.get("id") == call_id), None)
+            if target is None:
+                name = msg.get("name")
+                target = next(
+                    (t for t in pending if not t.get("output") and (not name or t.get("name") == name)),
+                    None,
+                )
+            if target is not None:
+                target["output"] = output
+    flush()
+    return history
+
+
+def _switch_session(key: str, messages: list) -> list:
+    """切换活动会话：旧任务不再写入，历史回放到聊天区。"""
+    _SESSION["id"] = key[3:] if key.startswith("ui:") else key
+    _LAST_TASK_ID["id"] = ""
+    with _SEGMENT_LOCK:
+        _SEGMENT_ID["id"] += 1
+        _SEGMENT_TURNS.clear()
+    history = _messages_to_chatbot(messages)
+    _TURNS.clear()
+    _TURNS.extend(history)
+    return history
+
+
+def load_history_session(choice: str):
+    """点历史项回放该会话；后续提问沿同一条会话继续。"""
+    key = (choice or "").strip()
+    if not key.startswith("ui:"):
+        return gr.update(), ""
+    # 刷新列表会把当前会话选上，这种选中不重新读盘，避免覆盖正在显示的回答。
+    if key == _current_session_key():
+        return gr.update(), ""
+    bot = loaded_bot()
+    manager = bot._loop.sessions if bot is not None else _session_manager()
+    manager.invalidate(key)
+    session = manager.get_or_create(key)
+    history = _switch_session(key, session.messages)
+    return history, f"已打开历史对话（{len(session.messages)} 条记录），继续提问会接着这条会话。"
 
 
 def save_report(history: list):
@@ -431,7 +621,8 @@ _TIPS = """
 - 先在「采集」完成入库与向量化。
 - 回答基于本地数据，本地没有的时效信息才联网。
 - 「保存为报告」会整理当前报告段（从最近一次报告请求开始），自动去重、统一前后口径；不会合并上一份报告。
-- 「停止」可中止当前生成，「开启新对话」会清空历史。
+- 「停止」可中止当前生成，「开启新对话」会清空当前对话。
+- 「历史对话」列出已保存的会话，点一条即可回看并接着追问。
 """
 
 _CSS = """
@@ -464,6 +655,55 @@ _CSS = """
 .ai-tool summary { cursor: pointer; }
 .ai-tool pre { white-space: pre-wrap; word-break: break-word; font-size: 11.5px; color: #524c46; }
 .ai-hint { font-size: 12px; color: #6f6860; margin: 2px 0 6px; }
+.ai-history {
+  width: 100% !important;
+  max-height: 300px !important;
+  overflow-y: auto !important;
+  padding: 4px !important;
+}
+.ai-history .wrap:not(.hide),
+.ai-history [role="radiogroup"] {
+  display: flex !important;
+  flex-direction: column !important;
+  flex-wrap: nowrap !important;
+  gap: 6px !important;
+  width: 100% !important;
+  overflow: visible !important;
+}
+.ai-history label {
+  display: block !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+  margin: 0 !important;
+  padding: 8px 10px !important;
+  font-size: 12.5px !important;
+  line-height: 1.45 !important;
+  color: #2c2824 !important;
+  background: #faf8f3 !important;
+  border: 1px solid #e2ded6 !important;
+  border-radius: 6px !important;
+  cursor: pointer;
+}
+.ai-history label input {
+  position: absolute !important;
+  opacity: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  margin: 0 !important;
+  pointer-events: none;
+}
+.ai-history label span {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+.ai-history label:has(input:checked) {
+  background: #eceae4 !important;
+  border-color: #6f6860 !important;
+}
 """
 
 
@@ -557,6 +797,15 @@ def build_chat_app() -> gr.Blocks:
 
             with gr.Column(scale=0, min_width=320):
                 gr.HTML(_COVER)
+                with gr.Accordion("历史对话", open=True):
+                    history_list = gr.Radio(
+                        choices=_history_choice_pairs(),
+                        value=None,
+                        show_label=False,
+                        container=False,
+                        elem_classes=["ai-history"],
+                    )
+                    refresh_btn = gr.Button("刷新列表", variant="secondary", size="sm")
                 gr.HTML(_CAPABILITIES)
                 if suggestions:
                     with gr.Accordion("推荐提问", open=True):
@@ -586,16 +835,19 @@ def build_chat_app() -> gr.Blocks:
                 with gr.Accordion("使用提示", open=True):
                     gr.Markdown(_TIPS)
 
-        msg.submit(chat_stream, [msg, chatbot], [chatbot, msg])
-        send.click(chat_stream, [msg, chatbot], [chatbot, msg])
+        msg.submit(chat_stream, [msg, chatbot], [chatbot, msg, history_list])
+        send.click(chat_stream, [msg, chatbot], [chatbot, msg, history_list])
         save.click(save_report, [chatbot], [status])
         stop_btn.click(stop_last_analysis, outputs=[status])
-        new_btn.click(new_analysis, outputs=[chatbot, status])
-        chatbot.clear(new_analysis, outputs=[chatbot, status])
+        new_btn.click(new_analysis, outputs=[chatbot, status, history_list])
+        chatbot.clear(new_analysis, outputs=[chatbot, status, history_list])
+        history_list.change(load_history_session, inputs=[history_list], outputs=[chatbot, status])
+        refresh_btn.click(refresh_history_list, outputs=[history_list])
         if report_types:
             app.load(load_company, outputs=[company])
             company.submit(resolve_company_field, inputs=[company], outputs=[company])
             company.change(resolve_company_field, inputs=[company], outputs=[company])
         app.load(resume_last_task, outputs=[chatbot])
+        app.load(refresh_history_list, outputs=[history_list])
 
     return app

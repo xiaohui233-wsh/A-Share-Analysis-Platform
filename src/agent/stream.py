@@ -36,6 +36,11 @@ def ensure_bot():
         return bot
 
 
+def loaded_bot():
+    """返回已经加载好的引擎；未加载返回 None，供会话缓存失效时使用而不触发重加载。"""
+    return _CACHE["bot"]
+
+
 def _format_args(raw_args) -> str:
     try:
         if isinstance(raw_args, dict):
